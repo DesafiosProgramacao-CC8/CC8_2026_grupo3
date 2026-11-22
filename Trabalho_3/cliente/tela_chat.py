@@ -55,6 +55,8 @@ class TelaChat(tk.Frame):
         self.aviso = tk.StringVar(value="")
         self.enviando = False
         self.conversas = {}
+        #Apelidos conhecidos, para exibir o nome no lugar do ID.
+        self.apelidos = {}
         #Dados da lista de conversas, no estilo dos contatos recentes.
         self.ultima_conversa = {}
         self.nao_lidas = set()
@@ -223,6 +225,7 @@ class TelaChat(tk.Frame):
             self.nao_lidas.clear()
             self.historico_verificado.clear()
             self.historico_geral = []
+            self.apelidos.clear()
         verificados = set(self.historico_verificado)
         def tarefa():
             codigo, campos = app.conexao.requisitar(128, usuario)
@@ -249,6 +252,7 @@ class TelaChat(tk.Frame):
             if erro or usuario != app.conexao.id_usuario:
                 return
             ids, nomes, com_historico = resposta
+            self.apelidos.update(nomes)
             self.historico_verificado.update(nomes)
             for uid, momento in com_historico.items():
                 self.conversas[uid] = nomes[uid]
@@ -370,6 +374,12 @@ class TelaChat(tk.Frame):
             self.consultar()
         self.executar_rede(tarefa, concluir)
 
+    def _nome(self, remetente):
+        #Mostra o apelido; sem ele, identifica o usuário pelo ID.
+        if remetente.isdigit() and int(remetente) in self.apelidos:
+            return self.apelidos[int(remetente)]
+        return f"Usuário {remetente}"
+
     def mostrar_mensagens(self, campos, historico=False):
         #Exibe as mensagens na ordem definida pelo protocolo.
         if not campos:
@@ -388,7 +398,7 @@ class TelaChat(tk.Frame):
             if chave in self.mensagens_vistas:
                 continue
             self.mensagens_vistas.add(chave)
-            self.area_mensagens.insert("end", f"[{data} {hora.zfill(2)}:{minuto.zfill(2)}] {remetente}: {texto}\n")
+            self.area_mensagens.insert("end", f"[{data} {hora.zfill(2)}:{minuto.zfill(2)}] {self._nome(remetente)}: {texto}\n")
         self.area_mensagens.see("end")
         self.area_mensagens.configure(state="disabled")
 
@@ -413,13 +423,31 @@ class TelaChat(tk.Frame):
         chave = (usuario, destino)
         #O histórico é pedido na primeira consulta, inclusive da geral.
         historico = chave not in self.historico_carregado
+        conhecidos = set(self.apelidos)
         def tarefa():
             codigo, campos = app.conexao.requisitar(4096 if historico else 1024, usuario, destino)
             if codigo != (4097 if historico else 1025):
                 raise ErroConexao("Resposta inesperada ao consultar mensagens.")
-            return campos
-        def concluir(campos, erro):
+            #Busca no perfil público o apelido de remetentes ainda desconhecidos.
+            novos = {}
+            for remetente in campos[0::5]:
+                if not remetente.isdigit() or int(remetente) in conhecidos | set(novos):
+                    continue
+                try:
+                    codigo, perfil = app.conexao.requisitar(8192, remetente)
+                except ErroConexao:
+                    if not app.conexao.conectado:
+                        raise
+                    continue
+                if codigo == 8193 and len(perfil) >= 3:
+                    novos[int(remetente)] = perfil[2]
+            return campos, novos
+        def concluir(resposta, erro):
             self.consultando = False
+            campos = []
+            if not erro:
+                campos, novos = resposta
+                self.apelidos.update(novos)
             if erro:
                 self.aviso.set("Falha na consulta: " + erro)
             elif usuario == app.conexao.id_usuario and not destino:
